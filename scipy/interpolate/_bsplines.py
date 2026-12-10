@@ -408,7 +408,7 @@ class _BSpline:
         return cls.construct_fast(t, c, k, extrapolate)
 
     @classmethod
-    def design_matrix(cls, x, t, k, extrapolate=False):
+    def design_matrix(cls, x, t, k, extrapolate=False, dense=False):
         x = _as_float_array(x, True)
         t = _as_float_array(t, True)
 
@@ -438,6 +438,9 @@ class _BSpline:
         ):
             # Checks from `find_interval` function
             raise ValueError(f'Out of bounds w/ x = {x}.')
+
+        if dense:
+            return _dierckx.design_matrix_dense(x, t, k, extrapolate)
 
         # Compute number of non-zeros of final CSR array in order to determine
         # the dtype of indices and indptr of the CSR array.
@@ -1041,7 +1044,7 @@ class BSpline:
         )
 
     @classmethod
-    def design_matrix(cls, x, t, k, extrapolate=False):
+    def design_matrix(cls, x, t, k, extrapolate=False, *, dense=False):
         """
         Returns a design matrix as a CSR format sparse array.
 
@@ -1060,12 +1063,20 @@ class BSpline:
 
             .. versionadded:: 1.10.0
 
+        dense : bool, optional
+            If True, return the design matrix as a dense array instead of a
+            sparse array. This is faster than converting the sparse array.
+            Default is False.
+
+            .. versionadded:: 1.19.0
+
         Returns
         -------
-        design_matrix : `csr_array` object
+        design_matrix : `csr_array` object, or ndarray of shape (n, nt - k - 1)
             Sparse matrix in CSR format where each row contains all the basis
             elements of the input row (first row = basis elements of x[0],
-            ..., last row = basis elements x[-1]).
+            ..., last row = basis elements x[-1]). If `dense` is True, the
+            same matrix as a dense array.
 
         Examples
         --------
@@ -1103,6 +1114,12 @@ class BSpline:
         >>> np.allclose(design_matrix, design_matrix_gh, atol=1e-14)
         True
 
+        Get the same matrix as a dense array directly
+
+        >>> dense = BSpline.design_matrix(x, t, k, dense=True)
+        >>> np.allclose(dense, design_matrix)
+        True
+
         Notes
         -----
         .. versionadded:: 1.8.0
@@ -1118,8 +1135,11 @@ class BSpline:
         """
         xp = array_namespace(x, t)
         xp_bspline_cls, xp_internal = _get_xp_bspline_cls(xp)
+        # Only passed when needed: other backends may not have it.
+        kwargs = {"dense": True} if dense else {}
         return xp_bspline_cls.design_matrix(
-            xp_internal.asarray(x), xp_internal.asarray(t), k, extrapolate=extrapolate
+            xp_internal.asarray(x), xp_internal.asarray(t), k,
+            extrapolate=extrapolate, **kwargs
         )
 
     def __call__(self, x, nu=0, extrapolate=None):
