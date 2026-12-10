@@ -700,6 +700,54 @@ class TestBSpline:
             np.vstack(blocks), BSpline.design_matrix(x, t, k).toarray(), atol=1e-14
         )
 
+    @pytest.mark.parametrize('extrapolate', [False, True, 'periodic'])
+    @pytest.mark.parametrize('degree', range(5))
+    def test_nonzero_basis_same_as_design_matrix(self, extrapolate, degree):
+        rng = np.random.RandomState(1234)
+        k = degree
+        t = np.r_[np.linspace(-2, -1, k), np.linspace(0, 1, 2 * (k + 1)),
+                  np.linspace(2, 3, k)]
+        n_basis = len(t) - k - 1
+        x = rng.random_sample(10 * (k + 1))
+        if extrapolate:
+            x = np.r_[x, -10, -1, 2.5, 10]
+
+        values, offsets = BSpline.nonzero_basis(x, t, k, extrapolate)
+        assert values.shape == (x.shape[0], k + 1)
+        assert offsets.shape == (x.shape[0],)
+        assert offsets.min() >= 0
+        assert offsets.max() <= n_basis - k - 1
+
+        dense = np.zeros((x.shape[0], n_basis))
+        columns = offsets[:, np.newaxis] + np.arange(k + 1)
+        np.put_along_axis(dense, columns, values, axis=1)
+        xp_assert_close(
+            dense, BSpline.design_matrix(x, t, k, extrapolate).toarray(), atol=1e-14
+        )
+
+    def test_nonzero_basis_scalar_x(self):
+        # same knots and values as in test_design_matrix_t_shapes
+        t = [1., 1., 1., 2., 3., 4., 4., 4.]
+        values, offsets = BSpline.nonzero_basis(2., t, 3)
+        xp_assert_close(values, [[0.25, 0.58333333, 0.16666667, 0.]], atol=1e-8)
+        assert offsets.tolist() == [0]
+
+    def test_nonzero_basis_asserts(self):
+        k = 2
+        t = [0., 1., 2., 3., 4., 5.]
+        x = [2., 2.5, 3.]
+        with assert_raises(ValueError):
+            BSpline.nonzero_basis(x, t[::-1], k)
+        with assert_raises(ValueError):
+            BSpline.nonzero_basis(x, t, -1)
+        with assert_raises(ValueError):
+            BSpline.nonzero_basis(x, t[:-1], k)
+        # out of bounds
+        with assert_raises(ValueError):
+            BSpline.nonzero_basis([1., 2.], t, k)
+        with assert_raises(ValueError):
+            BSpline.nonzero_basis([2., np.nan], t, k)
+
     @pytest.mark.parametrize('bc_type', ['natural', 'clamped',
                                          'periodic', 'not-a-knot'])
     def test_from_power_basis(self, bc_type):
