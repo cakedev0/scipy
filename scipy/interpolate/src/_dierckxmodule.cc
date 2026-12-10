@@ -694,28 +694,48 @@ py_data_matrix(PyObject *self, PyObject *args)
         return NULL;
     }
 
+    const double *x_data = static_cast<const double *>(PyArray_DATA(a_x));
+    const double *t_data = static_cast<const double *>(PyArray_DATA(a_t));
+    const double *w_data = static_cast<const double *>(PyArray_DATA(a_w));
+    npy_intp len_t = PyArray_DIM(a_t, 0);
+    double *A_data = static_cast<double *>(PyArray_DATA(a_A));
+    int64_t *offs_data = static_cast<int64_t*>(PyArray_DATA(a_offs));
+
+    // Only plain C++ runs without the GIL: an exception is kept as a message
+    // and raised once the GIL is held again.
+    std::string error;
+    bool failed = false;
+
+    Py_BEGIN_ALLOW_THREADS
     try {
         // heavy lifting happens here
         fitpack::data_matrix(
-            static_cast<const double *>(PyArray_DATA(a_x)), m,
-            static_cast<const double *>(PyArray_DATA(a_t)), PyArray_DIM(a_t, 0),
+            x_data, m, t_data, len_t,
             k,
-            static_cast<const double *>(PyArray_DATA(a_w)),
+            w_data,
             extrapolate,
-            static_cast<double *>(PyArray_DATA(a_A)),     // output: (A, offset, nc)
-            static_cast<int64_t*>(PyArray_DATA(a_offs)),
+            A_data,     // output: (A, offset, nc)
+            offs_data,
             &nc,
             wrk.data()
         );
-
-        // np.asarray(A), np.asarray(offset), int(nc)
-        PyObject *py_nc = PyLong_FromSsize_t(static_cast<Py_ssize_t>(nc));
-        return Py_BuildValue("(NNN)", PyArray_Return(a_A), PyArray_Return(a_offs), py_nc);
     }
     catch (const std::exception& e) {
-        PyErr_SetString(PyExc_RuntimeError, e.what());
+        error = e.what();
+        failed = true;
+    }
+    Py_END_ALLOW_THREADS
+
+    if (failed) {
+        Py_DECREF(a_A);
+        Py_DECREF(a_offs);
+        PyErr_SetString(PyExc_RuntimeError, error.c_str());
         return NULL;
     }
+
+    // np.asarray(A), np.asarray(offset), int(nc)
+    PyObject *py_nc = PyLong_FromSsize_t(static_cast<Py_ssize_t>(nc));
+    return Py_BuildValue("(NNN)", PyArray_Return(a_A), PyArray_Return(a_offs), py_nc);
 }
 
 /*
