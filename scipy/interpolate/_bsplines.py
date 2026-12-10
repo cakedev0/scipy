@@ -407,8 +407,8 @@ class _BSpline:
 
         return cls.construct_fast(t, c, k, extrapolate)
 
-    @classmethod
-    def design_matrix(cls, x, t, k, extrapolate=False, dense=False):
+    @staticmethod
+    def _validate_design_matrix_args(x, t, k, extrapolate):
         x = _as_float_array(x, True)
         t = _as_float_array(t, True)
 
@@ -439,21 +439,39 @@ class _BSpline:
             # Checks from `find_interval` function
             raise ValueError(f'Out of bounds w/ x = {x}.')
 
+        return x, t, extrapolate
+
+    @classmethod
+    def nonzero_basis(cls, x, t, k, extrapolate=False):
+        x, t, extrapolate = cls._validate_design_matrix_args(x, t, k, extrapolate)
+
+        # In row `i`, the k+1 non-zero basis elements are consecutive, and start
+        # from `offsets[i]`.
+        values, offsets, _ = _dierckx.data_matrix(
+            x, t, k, np.ones_like(x), extrapolate
+        )
+        return values, offsets
+
+    @classmethod
+    def design_matrix(cls, x, t, k, extrapolate=False, dense=False):
         if dense:
+            x, t, extrapolate = cls._validate_design_matrix_args(
+                x, t, k, extrapolate
+            )
             return _dierckx.design_matrix_dense(x, t, k, extrapolate)
+
+        data, offsets = cls.nonzero_basis(x, t, k, extrapolate)
+        n_basis = np.shape(t)[0] - k - 1
 
         # Compute number of non-zeros of final CSR array in order to determine
         # the dtype of indices and indptr of the CSR array.
-        n = x.shape[0]
+        n = data.shape[0]
         nnz = n * (k + 1)
         if nnz < np.iinfo(np.int32).max:
             int_dtype = np.int32
         else:
             int_dtype = np.int64
 
-        # Get the non-zero elements of the design matrix and per-row `offsets`:
-        # In row `i`, k+1 nonzero elements are consecutive, and start from `offset[i]`
-        data, offsets, _ = _dierckx.data_matrix(x, t, k, np.ones_like(x), extrapolate)
         data = data.ravel()
 
         if offsets.dtype != int_dtype:
@@ -466,10 +484,7 @@ class _BSpline:
 
         indptr = np.arange(0, (n + 1) * (k + 1), k + 1, dtype=int_dtype)
 
-        return csr_array(
-            (data, indices, indptr),
-            shape=(x.shape[0], t.shape[0] - k - 1)
-        )
+        return csr_array((data, indices, indptr), shape=(n, n_basis))
 
     def __call__(self, x, nu=0, extrapolate=None):
         if extrapolate is None:
@@ -1140,6 +1155,89 @@ class BSpline:
         return xp_bspline_cls.design_matrix(
             xp_internal.asarray(x), xp_internal.asarray(t), k,
             extrapolate=extrapolate, **kwargs
+        )
+
+    @classmethod
+    def nonzero_basis(cls, x, t, k, extrapolate=False):
+        """
+        Evaluate the basis elements that can be non-zero at each point.
+
+        At most ``k + 1`` basis elements are non-zero at a given point, and
+        they are consecutive. This method only computes those, and returns them
+        with the index of the first one. This is the content of
+        `design_matrix`, without the sparse array.
+
+        Parameters
+        ----------
+        x : array_like, shape (n,)
+            Points to evaluate the basis elements at.
+        t : array_like, shape (nt,)
+            Sorted 1D array of knots.
+        k : int
+            B-spline degree.
+        extrapolate : bool or 'periodic', optional
+            Whether to extrapolate based on the first and last intervals
+            or raise an error. If 'periodic', periodic extrapolation is used.
+            Default is False.
+
+        Returns
+        -------
+        values : ndarray, shape (n, k + 1)
+            ``values[i, j]`` is the value at ``x[i]`` of the basis element
+            ``offsets[i] + j``.
+        offsets : ndarray of integers, shape (n,)
+            Index of the first basis element that can be non-zero at ``x[i]``,
+            between 0 and ``nt - 2*k - 2``.
+
+        See Also
+        --------
+        design_matrix : the same values as a sparse array in the CSR format.
+
+        Notes
+        -----
+        .. versionadded:: 1.19.0
+
+        `nt` is a length of the vector of knots: as far as there are
+        `nt - k - 1` basis elements, `nt` should be not less than `2 * k + 2`
+        to have at least `k + 1` basis element.
+
+        Out of bounds `x` raises a ValueError.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from scipy.interpolate import BSpline
+        >>> k = 2
+        >>> t = [-1, 0, 1, 2, 3, 4, 5, 6]
+        >>> x = [1, 2.5, 4]
+        >>> values, offsets = BSpline.nonzero_basis(x, t, k)
+        >>> values
+        array([[0.5  , 0.5  , 0.   ],
+               [0.125, 0.75 , 0.125],
+               [0.   , 0.5  , 0.5  ]])
+        >>> offsets
+        array([0, 1, 2])
+
+        The rows of the design matrix are these values, placed in the columns
+        ``offsets[i]`` to ``offsets[i] + k``:
+
+        >>> dense = np.zeros((len(x), len(t) - k - 1))
+        >>> columns = offsets[:, np.newaxis] + np.arange(k + 1)
+        >>> np.put_along_axis(dense, columns, values, axis=1)
+        >>> np.allclose(dense, BSpline.design_matrix(x, t, k).toarray())
+        True
+
+        Evaluate a spline with coefficients ``c`` without building a matrix:
+
+        >>> c = np.arange(len(t) - k - 1, dtype=float)
+        >>> y = np.sum(values * c[columns], axis=1)
+        >>> np.allclose(y, BSpline(t, c, k)(x))
+        True
+        """
+        xp = array_namespace(x, t)
+        xp_bspline_cls, xp_internal = _get_xp_bspline_cls(xp)
+        return xp_bspline_cls.nonzero_basis(
+            xp_internal.asarray(x), xp_internal.asarray(t), k, extrapolate=extrapolate
         )
 
     def __call__(self, x, nu=0, extrapolate=None):
