@@ -7,6 +7,7 @@ import threading
 import copy
 import warnings
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from scipy._lib._array_api import (
@@ -647,6 +648,57 @@ class TestBSpline:
         # out of bounds
         with assert_raises(ValueError):
             BSpline.design_matrix(x, t, k)
+
+    @pytest.mark.parametrize('extrapolate', [False, True, 'periodic'])
+    @pytest.mark.parametrize('degree', range(5))
+    def test_design_matrix_dense(self, extrapolate, degree):
+        rng = np.random.RandomState(1234)
+        k = degree
+        t = np.r_[np.linspace(-2, -1, k), np.linspace(0, 1, 2 * (k + 1)),
+                  np.linspace(2, 3, k)]
+        x = rng.random_sample(10 * (k + 1))
+        if extrapolate:
+            x = np.r_[x, -10, -1, 2.5, 10]
+
+        dense = BSpline.design_matrix(x, t, k, extrapolate, dense=True)
+        assert isinstance(dense, np.ndarray)
+        assert dense.shape == (x.shape[0], len(t) - k - 1)
+        xp_assert_close(
+            dense, BSpline.design_matrix(x, t, k, extrapolate).toarray(), atol=1e-14
+        )
+
+    def test_design_matrix_dense_asserts(self):
+        # same checks on the inputs as for the sparse format
+        k = 2
+        t = [0., 1., 2., 3., 4., 5.]
+        with assert_raises(ValueError):
+            BSpline.design_matrix([2., 2.5, 3.], t[::-1], k, dense=True)
+        with assert_raises(ValueError):
+            BSpline.design_matrix([2., 2.5, 3.], t[:-1], k, dense=True)
+        # out of bounds
+        with assert_raises(ValueError):
+            BSpline.design_matrix([1., 2.], t, k, dense=True)
+
+    @pytest.mark.parametrize('dense', [False, True])
+    def test_design_matrix_threads(self, dense):
+        rng = np.random.RandomState(1234)
+        k, n, n_blocks = 3, 4000, 8
+        t = np.r_[[0.] * k, np.linspace(0, 1, 8), [1.] * k]
+        x = rng.random_sample(n)
+        bounds = np.linspace(0, n, n_blocks + 1).astype(int)
+
+        def design_matrix(i):
+            res = BSpline.design_matrix(
+                x[bounds[i]:bounds[i + 1]], t, k, dense=dense
+            )
+            return res if dense else res.toarray()
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            blocks = list(executor.map(design_matrix, range(n_blocks)))
+
+        xp_assert_close(
+            np.vstack(blocks), BSpline.design_matrix(x, t, k).toarray(), atol=1e-14
+        )
 
     @pytest.mark.parametrize('bc_type', ['natural', 'clamped',
                                          'periodic', 'not-a-knot'])

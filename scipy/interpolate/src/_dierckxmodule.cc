@@ -719,6 +719,81 @@ py_data_matrix(PyObject *self, PyObject *args)
 }
 
 /*
+ * def _design_matrix_dense(const double[::1] x,
+ *                          const double[::1] t,
+ *                          int k,
+ *                          bint extrapolate):
+ *
+ * Return the dense design matrix, of shape (len(x), len(t) - k - 1).
+ */
+static PyObject*
+py_design_matrix_dense(PyObject *self, PyObject *args)
+{
+    PyObject *py_x = NULL, *py_t = NULL;
+    int k;
+    int extrapolate = 0;
+
+    if(!PyArg_ParseTuple(args, "OOip", &py_x, &py_t, &k, &extrapolate)) {
+        return NULL;
+    }
+
+    if (!(check_array(py_x, 1, NPY_DOUBLE) && check_array(py_t, 1, NPY_DOUBLE))) {
+        return NULL;
+    }
+
+    PyArrayObject *a_x = (PyArrayObject *)py_x;
+    PyArrayObject *a_t = (PyArrayObject *)py_t;
+    npy_intp m = PyArray_DIM(a_x, 0);
+    npy_intp len_t = PyArray_DIM(a_t, 0);
+    npy_intp nc = len_t - k - 1;
+
+    if ((k < 0) || (nc < k + 1)) {
+        std::string msg = ("len(t) = " + std::to_string(len_t) +
+                           " is not enough for k = " + std::to_string(k));
+        PyErr_SetString(PyExc_ValueError, msg.c_str());
+        return NULL;
+    }
+
+    npy_intp dims[2] = {m, nc};
+    PyArrayObject *a_A = (PyArrayObject*)PyArray_EMPTY(2, dims, NPY_DOUBLE, 0);
+    if (a_A == NULL) {
+        return NULL;
+    }
+
+    const double *x_data = static_cast<const double *>(PyArray_DATA(a_x));
+    const double *t_data = static_cast<const double *>(PyArray_DATA(a_t));
+    double *A_data = static_cast<double *>(PyArray_DATA(a_A));
+
+    // Only plain C++ runs without the GIL: an exception is kept as a message
+    // and raised once the GIL is held again.
+    std::string error;
+    bool failed = false;
+
+    Py_BEGIN_ALLOW_THREADS
+    try {
+        std::vector<double> wrk(2*k + 2);
+
+        fitpack::design_matrix_dense(
+            x_data, m, t_data, len_t, k, extrapolate, A_data, wrk.data()
+        );
+    }
+    catch (const std::exception& e) {
+        error = e.what();
+        failed = true;
+    }
+    Py_END_ALLOW_THREADS
+
+    if (failed) {
+        Py_DECREF(a_A);
+        PyErr_SetString(PyExc_RuntimeError, error.c_str());
+        return NULL;
+    }
+
+    return PyArray_Return(a_A);
+}
+
+
+/*
  * def _data_matrix_periodic(const double[::1] x,
  *                  const double[::1] t,
  *                  int k,
@@ -1575,6 +1650,8 @@ static PyMethodDef DierckxMethods[] = {
     "Initialise augmented matrices for periodic splines"},
     {"data_matrix", py_data_matrix, METH_VARARGS,
      "(m, k+1) array of non-zero b-splines"},
+    {"design_matrix_dense", py_design_matrix_dense, METH_VARARGS,
+     "(m, len(t)-k-1) dense design matrix"},
     {"data_matrix_periodic", py_data_matrix_periodic, METH_VARARGS,
      "(m, k+1) array of non-zero for periodic splines"},
     {"_coloc", py_coloc, METH_VARARGS,

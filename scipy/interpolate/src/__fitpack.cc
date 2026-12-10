@@ -178,6 +178,53 @@ data_matrix( /* inputs */
 }
 
 /*
+ * Construct the dense design matrix, of shape (m, len_t - k - 1): row `i` holds
+ * the values at `x[i]` of all the b-splines, of which at most `k+1` are non-zero.
+ *
+ * This is `data_matrix` without weights, with each row written directly at its
+ * place in the full matrix.
+ */
+void
+design_matrix_dense(/* inputs */
+                    const double *xptr, int64_t m,      // x, shape (m,)
+                    const double *tptr, int64_t len_t,  // t, shape (len_t,)
+                    int k,
+                    int extrapolate,
+                    /* output */
+                    double *Aptr,                       // A, shape (m, len_t - k - 1)
+                    /* work array*/
+                    double *wrk)                        // work, shape (2k+2)
+{
+    auto x = ConstRealArray1D(xptr, m);
+    auto t = ConstRealArray1D(tptr, len_t);
+    int64_t nc = len_t - k - 1;
+    auto A = RealArray2D(Aptr, m, nc);
+
+    int64_t ind = k;
+    for (int64_t i=0; i < m; ++i) {
+        double xval = x(i);
+
+        // find the interval
+        ind = _find_interval(t.data, len_t, k, xval, ind, extrapolate);
+        if (!extrapolate && (ind < 0)){
+            // should not happen here, validation is expected on the python side
+            throw std::runtime_error("find_interval: out of bounds with x = " + std::to_string(xval));
+        }
+
+        // compute non-zero b-splines
+        _deBoor_D(t.data, xval, k, ind, 0, wrk);
+
+        for (int64_t j=0; j < nc; ++j) {
+            A(i, j) = 0.0;
+        }
+        for (int64_t j=0; j < k+1; ++j) {
+            A(i, ind - k + j) = wrk[j];
+        }
+    }
+}
+
+
+/*
  * Constructs the data matrix A for periodic B-spline basis functions.
  *
  * Inputs:
