@@ -2562,7 +2562,12 @@ class TestBoxcox_llf:
         # The expected value was computed with mpsci, set mpmath.mp.dps=100
         # expect float64 output for integer input
         xp_assert_close(llf, xp.asarray(-15.32401272869016598, dtype=xp.float64),
-                        rtol=5e-7)  # bumped tolerance from 1e-7 for Accelerate
+                        rtol=1e-12)
+
+    def test_constant_data(self, xp):
+        # The variance of the transformed data is exactly zero
+        llf = stats.boxcox_llf(0.5, xp.asarray([3., 3., 3.]))
+        xp_assert_equal(llf, xp.asarray(xp.inf))
 
     def test_axis(self, xp):
         data = xp.asarray([[100, 200], [300, 400]])
@@ -3082,6 +3087,13 @@ class TestYeojohnson_llf:
                         xp.asarray(12.360966379200528, dtype=xp.float64), rtol=1e-7)
         xp_assert_close(stats.yeojohnson_llf(20, -data),
                         xp.asarray(12.380287243698629, dtype=xp.float64), rtol=1e-7)
+
+    @skip_xp_backends('jax.numpy', reason="JIT can't special-case for all >0 / <0")
+    @pytest.mark.parametrize("sign", [1, -1])
+    def test_constant_data(self, sign, xp):
+        # The variance of the transformed data is exactly zero
+        llf = stats.yeojohnson_llf(0.5, xp.asarray([3. * sign] * 3))
+        xp_assert_equal(llf, xp.asarray(xp.inf))
 
     @pytest.mark.parametrize("lmb, ref",
                              [(-1.,  6.757930444097559),
