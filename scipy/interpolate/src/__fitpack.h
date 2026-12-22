@@ -141,6 +141,21 @@ data_matrix(/* inputs */
             double *wrk                         // work, shape (2k+2)
 );
 
+/*
+ * Fill the dense (m, len_t - k - 1) design matrix.
+ */
+void
+design_matrix_dense(/* inputs */
+                    const double *xptr, int64_t m,      // x, shape (m,)
+                    const double *tptr, int64_t len_t,  // t, shape (len_t,)
+                    int k,
+                    int extrapolate,
+                    /* output */
+                    double *Aptr,                       // A, shape (m, len_t - k - 1)
+                    /* work array*/
+                    double *wrk                         // work, shape (2k+2)
+);
+
 void
 data_matrix_periodic( /* inputs */
     const double *xptr, int64_t m,      // x, shape (m,)
