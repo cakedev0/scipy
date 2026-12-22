@@ -890,21 +890,15 @@ def ppcc_plot(x, a, b, dist='tukeylambda', plot=None, N=80):
     return svals, ppcc
 
 
-def _log_mean(logx, axis):
-    # compute log of mean of x from log(x)
-    return (
-        special.logsumexp(logx, axis=axis, keepdims=True)
-        - math.log(logx.shape[axis])
-    )
-
-
 def _log_var(logx, xp, axis):
     # compute log of variance of x from log(x)
-    logmean = xp.broadcast_to(_log_mean(logx, axis=axis), logx.shape)
-    ones = xp.ones_like(logx)
-    logxmu, _ = special.logsumexp(xp.stack((logx, logmean), axis=0), axis=0,
-                                  b=xp.stack((ones, -ones), axis=0), return_sign=True)
-    return special.logsumexp(2 * logxmu, axis=axis) - math.log(logx.shape[axis])
+    # Factor out max(x): `expm1` can then neither overflow nor lose precision
+    # when the elements of `x` are close to each other.
+    logmax = xp.max(logx, axis=axis, keepdims=True)
+    # The variance is zero for constant data, and NaN for non-finite data
+    with np.errstate(divide='ignore', invalid='ignore'):
+        logvar = xp.log(xp.var(xp.expm1(logx - logmax), axis=axis))
+    return logvar + 2 * xp.squeeze(logmax, axis=axis)
 
 
 @xp_capabilities()
