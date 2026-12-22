@@ -10,6 +10,8 @@ import operator
 import os
 import dataclasses
 import functools
+import inspect
+import re
 import textwrap
 
 from collections.abc import Generator
@@ -45,7 +47,6 @@ from scipy._external.array_api_compat.common._helpers import _compat_module_name
 from scipy._external.array_api_extra.testing import lazy_xp_function
 from scipy._lib._array_api_override import array_namespace
 
-from scipy._lib._docscrape import FunctionDoc
 import scipy._external.array_api_extra as xpx
 import scipy._external.array_api_extra.testing as xpt
 
@@ -872,6 +873,54 @@ def _make_capabilities_note(fun_name, capabilities, extra_note=None):
     return textwrap.dedent(note)
 
 
+# The underline of a numpydoc section header, e.g. "-----" under "Notes".
+_SECTION_UNDERLINE = re.compile(r"\n[ \t]*(?:-{3,}|={3,})[ \t]*(?=\n|\Z)")
+
+
+def _section_headers(doc):
+    """Find the numpydoc section headers of a docstring.
+
+    A header is a title line at the start of a paragraph, underlined with at
+    least as many "-" or "=", as in ``NumpyDocString._is_at_section``.
+    Returns a list of (offset of the title line, title, indentation).
+    """
+    headers = []
+    for match in _SECTION_UNDERLINE.finditer(doc):
+        end = match.start()
+        start = doc.rfind("\n", 0, end) + 1
+        line = doc[start:end]
+        title = line.strip()
+        previous_line = doc[doc.rfind("\n", 0, start - 1) + 1:start]
+        if (title and len(match.group().strip()) >= len(title)
+                and (start == 0 or not previous_line.strip())):
+            indentation = line[:len(line) - len(line.lstrip())]
+            headers.append((start, title, indentation))
+    return headers
+
+
+def _add_to_notes_section(doc, note):
+    """Append `note` to the Notes section of docstring `doc`.
+
+    Creates the Notes section before References or Examples if there is none.
+    This edits the text rather than parsing and rendering the docstring with
+    ``FunctionDoc``, which is several times slower: ``xp_capabilities`` does
+    this for hundreds of functions at import.
+    """
+    doc = (doc or "").rstrip()
+    headers = _section_headers(doc)
+    for i, (start, title, indentation) in enumerate(headers):
+        if title == "Notes":
+            end = headers[i + 1][0] if i + 1 < len(headers) else len(doc)
+            note = textwrap.indent(note, indentation)
+            return f"{doc[:end].rstrip()}\n{note}\n{doc[end:]}"
+    for start, title, indentation in headers:
+        if title in ("References", "Examples"):
+            note = textwrap.indent(f"Notes\n-----\n{note}", indentation)
+            return f"{doc[:start]}{note}\n{doc[start:]}"
+    doc = inspect.cleandoc(doc)
+    return f"{doc}\n\nNotes\n-----\n{note}" if doc else f"Notes\n-----\n{note}"
+
+
 def xp_capabilities(
     *,
     # Alternative capabilities table.
@@ -979,15 +1028,14 @@ def xp_capabilities(
         # Don't use a wrapper, as in some cases @xp_capabilities is
         # applied to a ufunc
         capabilities_table[f] = capabilities
-        if not update_docstring:
+        if not update_docstring or (np_only and not out_of_scope):
             return f
-        doc = FunctionDoc(f)
-        if not np_only or out_of_scope:
-            note = _make_capabilities_note(f.__name__, sphinx_capabilities, extra_note)
-            doc['Notes'].append(note)
-        doc = str(doc).split("\n", 1)[1].lstrip(" \n")  # remove signature
+        note = _make_capabilities_note(f.__name__, sphinx_capabilities, extra_note)
         try:
-            f.__doc__ = doc
+            # A class without a docstring gets the note after the docstring
+            # it inherits, like ``help`` and Sphinx would show it.
+            doc = f.__doc__ if f.__doc__ is not None else inspect.getdoc(f)
+            f.__doc__ = _add_to_notes_section(doc, note)
         except (AttributeError, TypeError):
             # Can't update __doc__ on ufuncs if SciPy was compiled against
             # NumPy < 2.2 (AttributeError), nor on extension types such as
